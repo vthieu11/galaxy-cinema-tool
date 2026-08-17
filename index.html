@@ -926,7 +926,7 @@
 
     <!-- Version badge cố định góc phải cuối màn hình -->
     <div style="position:fixed; bottom:12px; right:16px; background:#1f2937; color:#9ca3af; font-family:monospace; font-size:11px; padding:4px 10px; border-radius:6px; z-index:9999; user-select:none; letter-spacing:0.5px; box-shadow:0 2px 8px rgba(0,0,0,0.3);">
-        v1.71
+        v1.73
     </div>
 
     <!-- Thông báo mất mạng -->
@@ -951,7 +951,7 @@
         let currentCinema = 'GALAXY VINH';
         let currentShowtimes = {};
         let currentPosterData = null;
-        let moviesData = {};
+        let moviesData = {'GALAXY VINH': [], 'GALAXY CINE+ VINCOM PLAZA VINH': []};
         let editingMovieId = null;
         let selectedDate = '';
         
@@ -1648,26 +1648,43 @@
         }
 
         async function loadLatestFromCloud() {
-            if (!database) { showToast('❌ Firebase chưa sẵn sàng!', 'error'); return; }
+            if (!database) {
+                // Firebase chưa sẵn sàng → fallback localStorage ngay
+                console.warn('⚠️ Firebase chưa sẵn sàng, dùng localStorage');
+                loadFromLocalStorage();
+                loadData();
+                return;
+            }
             showToast('☁️ Đang tải data đã lưu...', 'info');
             try {
                 const snapshot = await database.ref('latest-data').once('value');
                 const data = snapshot.val();
-                if (!data) { showToast('❌ Chưa có data đã lưu!', 'error'); return; }
+                if (!data) {
+                    // Firebase không có data → fallback localStorage
+                    console.warn('⚠️ Firebase trống, fallback localStorage');
+                    loadFromLocalStorage();
+                    loadData();
+                    showToast('⚠️ Không có data trên cloud, dùng bản cục bộ', 'info');
+                    return;
+                }
                 moviesData = data;
-                // ✅ Reset saved sau khi load từ Firebase
+                // Reset saved sau khi load từ Firebase
                 Object.keys(moviesData).forEach(cinema => {
                     (moviesData[cinema] || []).forEach(movie => { movie.saved = false; });
                 });
                 saveToHistory();
-                saveToLocalStorage();
+                // Ghi lại localStorage với data mới nhất từ Firebase
+                saveMovieDataOnDownload();
                 syncDateToLatest();
                 loadData();
-                showToast('✅ Đã tải data đã lưu thành công!', 'success');
+                showToast('✅ Đã tải data mới nhất!', 'success');
                 console.log('✅ Loaded latest data from Firebase');
             } catch (error) {
-                showToast('❌ Lỗi: ' + error.message, 'error');
-                console.error('Firebase load error:', error);
+                // Firebase lỗi → fallback localStorage
+                console.error('❌ Firebase load error, fallback localStorage:', error);
+                loadFromLocalStorage();
+                loadData();
+                showToast('⚠️ Lỗi kết nối cloud, dùng bản cục bộ', 'info');
             }
         }
         
@@ -2908,10 +2925,17 @@
 
         // ==================== END ====================
 
-        console.log('🔄 Đang tải dữ liệu...');
-        loadFromLocalStorage();
-        console.log('📊 moviesData sau khi load:', moviesData);
-        loadData();
+        console.log('🔄 Đang tải dữ liệu từ cloud...');
+        // Hiển thị loading state trong khi chờ Firebase
+        (function showLoadingState() {
+            const container = document.getElementById('moviesList');
+            if (container) {
+                container.innerHTML = '<div class="empty-state" style="color:#6b7280;">☁️ Đang tải dữ liệu...</div>';
+            }
+        })();
+        // Không đọc localStorage trước nữa.
+        // loadLatestFromCloud() sẽ tự fallback localStorage nếu Firebase fail.
+        // initFirebase() đã gọi loadLatestFromCloud() ở trên.
         console.log('✅ Khởi tạo hoàn tất');
 
         // Khởi tạo cache: lọc phim cũ + xóa entries có fingerprint format cũ (head+mid+tail)
