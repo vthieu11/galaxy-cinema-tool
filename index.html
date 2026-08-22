@@ -926,7 +926,7 @@
 
     <!-- Version badge cố định góc phải cuối màn hình -->
     <div style="position:fixed; bottom:12px; right:16px; background:#1f2937; color:#9ca3af; font-family:monospace; font-size:11px; padding:4px 10px; border-radius:6px; z-index:9999; user-select:none; letter-spacing:0.5px; box-shadow:0 2px 8px rgba(0,0,0,0.3);">
-        v1.77
+        v1.78
     </div>
 
     <!-- Thông báo mất mạng -->
@@ -1653,6 +1653,7 @@
             if (!database) {
                 console.warn('⚠️ Firebase chưa sẵn sàng, dùng localStorage');
                 loadFromLocalStorage();
+                firebaseLoadComplete = true;
                 loadData();
                 return;
             }
@@ -1663,6 +1664,7 @@
                 if (!data) {
                     console.warn('⚠️ Firebase trống, fallback localStorage');
                     loadFromLocalStorage();
+                    firebaseLoadComplete = true;
                     loadData();
                     showToast('⚠️ Không có data trên cloud, dùng bản cục bộ', 'info');
                     return;
@@ -1676,15 +1678,16 @@
                     (moviesData[cinema] || []).forEach(movie => { movie.saved = false; });
                 });
                 saveToHistory();
-                // ✅ syncDate trước, rồi mới saveLocalStorage để date đúng
                 syncDateToLatest();
                 saveMovieDataOnDownload();
+                firebaseLoadComplete = true; // ✅ Đánh dấu Firebase đã load xong
                 loadData();
                 showToast('✅ Đã tải data mới nhất!', 'success');
                 console.log('✅ Loaded latest data from Firebase');
             } catch (error) {
                 console.error('❌ Firebase load error, fallback localStorage:', error);
                 loadFromLocalStorage();
+                firebaseLoadComplete = true;
                 loadData();
                 showToast('⚠️ Lỗi kết nối cloud, dùng bản cục bộ', 'info');
             }
@@ -1705,17 +1708,26 @@
         }
 
         async function silentSaveToCloud(silent = false) {
+            // ✅ Không ghi nếu Firebase chưa load xong — tránh ghi đè data bằng rỗng
+            if (!firebaseLoadComplete) {
+                console.log('⏭️ silentSaveToCloud bỏ qua: Firebase chưa load xong');
+                return;
+            }
+            // ✅ Không ghi nếu cả 2 rạp đều rỗng — tầng bảo vệ cuối
+            const vinh = moviesData['GALAXY VINH'] || [];
+            const vincom = moviesData['GALAXY CINE+ VINCOM PLAZA VINH'] || [];
+            if (vinh.length === 0 && vincom.length === 0) {
+                console.log('⏭️ silentSaveToCloud bỏ qua: không có phim nào');
+                return;
+            }
             if (!database) {
-                // Không có Firebase → lưu localStorage để không mất data
                 saveMovieDataOnDownload();
                 return;
             }
             try {
-                // ✅ Đảm bảo không bao giờ ghi data thiếu rạp lên Firebase
                 if (!moviesData['GALAXY VINH']) moviesData['GALAXY VINH'] = [];
                 if (!moviesData['GALAXY CINE+ VINCOM PLAZA VINH']) moviesData['GALAXY CINE+ VINCOM PLAZA VINH'] = [];
                 await database.ref('latest-data').set(moviesData);
-                // ✅ Sau khi Firebase thành công, cập nhật localStorage luôn
                 saveMovieDataOnDownload();
                 console.log('✅ Auto-saved to Firebase');
                 if (!silent) {
@@ -1723,7 +1735,6 @@
                 }
             } catch (e) {
                 console.error('❌ Auto-save failed:', e.message);
-                // ✅ Firebase fail → fallback localStorage để không mất data
                 saveMovieDataOnDownload();
                 if (!silent) {
                     showToast('⚠️ Lưu cloud thất bại, đã lưu cục bộ', 'info');
@@ -1809,7 +1820,10 @@
                 moviesData[currentCinema][idx].showtimes = JSON.parse(JSON.stringify(currentShowtimes));
                 renderMoviesList(moviesData[currentCinema]);
                 generatePreview(moviesData[currentCinema]);
-                silentSaveToCloud(true).catch(e => console.warn('⚠️ Sync preview failed:', e));
+                // ✅ Chỉ sync Firebase sau khi đã load xong
+                if (firebaseLoadComplete) {
+                    silentSaveToCloud(true).catch(e => console.warn('⚠️ Sync preview failed:', e));
+                }
             }
         }
 
@@ -1839,6 +1853,11 @@
         }
 
         function saveMovie() {
+            // ✅ Không cho lưu nếu Firebase chưa load xong - tránh mất data
+            if (!firebaseLoadComplete) {
+                alert('⚠️ Dữ liệu chưa tải xong từ cloud. Vui lòng chờ thêm vài giây rồi thử lại.');
+                return;
+            }
             const title = document.getElementById('movieTitle').value.trim();
             const format = document.getElementById('movieFormat').value || '2D';
             const language = document.getElementById('movieLanguage').value || 'Phụ đề';
@@ -2893,19 +2912,24 @@
 
         // ==================== AUTO-SAVE IDLE ====================
         let idleTimer = null;
+        let firebaseLoadComplete = false; // ✅ Flag: Firebase đã load xong chưa
 
         function resetIdleTimer() {
             clearTimeout(idleTimer);
             idleTimer = setTimeout(async () => {
-                if (!database) return;
-                try {
-                    await database.ref('latest-data').set(moviesData);
-                    console.log('✅ Auto-saved (idle 30s)');
-                    showToast('💾 Tự động lưu cloud', 'save');
-                } catch (e) {
-                    console.warn('⚠️ Auto-save idle thất bại:', e.message);
-                    saveMovieDataOnDownload(); // fallback localStorage
+                // ✅ Không save nếu Firebase chưa load xong
+                if (!firebaseLoadComplete) {
+                    console.log('⏭️ Idle save bỏ qua: Firebase chưa load xong');
+                    return;
                 }
+                // ✅ Không save nếu cả 2 rạp đều rỗng (tránh ghi đè data bằng rỗng)
+                const vinh = moviesData['GALAXY VINH'] || [];
+                const vincom = moviesData['GALAXY CINE+ VINCOM PLAZA VINH'] || [];
+                if (vinh.length === 0 && vincom.length === 0) {
+                    console.log('⏭️ Idle save bỏ qua: không có phim nào');
+                    return;
+                }
+                await silentSaveToCloud(true);
             }, 30000);
         }
 
