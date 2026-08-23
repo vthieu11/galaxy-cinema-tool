@@ -1,5 +1,4 @@
 <!DOCTYPE html>
-<!-- v1.81: fix delete-last-movie Firebase sync -->
 <html lang="vi">
 <head>
     <meta charset="UTF-8">
@@ -927,7 +926,7 @@
 
     <!-- Version badge cố định góc phải cuối màn hình -->
     <div style="position:fixed; bottom:12px; right:16px; background:#1f2937; color:#9ca3af; font-family:monospace; font-size:11px; padding:4px 10px; border-radius:6px; z-index:9999; user-select:none; letter-spacing:0.5px; box-shadow:0 2px 8px rgba(0,0,0,0.3);">
-        v1.81
+        v1.80
     </div>
 
     <!-- Thông báo mất mạng -->
@@ -1695,37 +1694,16 @@
             }
 
             const task = firebaseSaveChain.then(async () => {
-                // Empty data is a VALID state: it means the user deleted all movies.
-                // Never block a cloud save just because both cinemas are empty.
-                // The multi-device conflict check below is still the final protection
-                // against overwriting a newer state from another device.
-
-                // Chụp state ngay khi lượt save thực sự bắt đầu.
+                // Firebase là nguồn dữ liệu dùng chung. Mọi thao tác thay đổi lịch
+                // đều ghi state hiện tại lên cloud. Không dùng conflict check ở đây
+                // vì nó làm thao tác xóa/sửa trên máy khác bị chặn.
                 const dataToSave = JSON.parse(JSON.stringify(moviesData));
-                const localBase = firebaseBaseSnapshot;
-
-                // Multi-device protection: đọc cloud mới nhất trước khi ghi.
-                // Nếu cloud đã thay đổi kể từ lần app load/save cuối, máy này đang stale
-                // và KHÔNG được phép ghi đè dữ liệu của máy khác.
-                const latestSnapshot = await database.ref('latest-data').once('value');
-                const latestData = latestSnapshot.val();
-                const latestHash = JSON.stringify(latestData || {'GALAXY VINH': [], 'GALAXY CINE+ VINCOM PLAZA VINH': []});
-
-                if (localBase !== null && latestHash !== localBase) {
-                    showToast('⚠️ Data cloud đã được thay đổi trên máy khác. Hãy tải lại trước khi lưu.', 'error');
-                    console.warn('⚠️ SAVE CONFLICT: Firebase đã thay đổi kể từ lần load cuối. Không ghi đè data cloud.');
-                    return false;
-                }
 
                 await database.ref('latest-data').set(dataToSave);
                 firebaseBaseSnapshot = JSON.stringify(dataToSave);
                 console.log('✅ Saved latest-data to Firebase');
                 if (!silent) showToast('Đã lưu lịch chiếu', 'save');
                 return true;
-            }).catch(e => {
-                console.error('❌ Firebase save failed:', e.message);
-                if (!silent) showToast('❌ Lưu cloud thất bại. Vui lòng thử lại.', 'error');
-                return false;
             });
 
             // Giữ chain sống ngay cả khi một save lỗi.
@@ -1918,27 +1896,26 @@
         async function deleteMovie(id) {
             if (!confirm('Bạn có chắc muốn xóa phim này?')) return;
             if (!firebaseLoadComplete) {
-                showToast('⚠️ Dữ liệu cloud chưa tải xong, chưa thể xóa an toàn.', 'error');
+                showToast('⚠️ Dữ liệu cloud chưa tải xong. Vui lòng chờ vài giây rồi thử lại.', 'error');
                 return;
             }
 
+            const previousData = JSON.parse(JSON.stringify(moviesData));
             if (moviesData[currentCinema]) {
                 moviesData[currentCinema] = moviesData[currentCinema].filter(m => m.id !== id);
             }
 
-            saveToHistory();
-            loadData();
-
-            // Delete must be persisted even when this was the last movie.
-            // Do NOT silently swallow a conflict/failure: the user must know that
-            // Firebase rejected the write and should reload before trying again.
-            const saved = await silentSaveToCloud(true);
-            if (!saved) {
-                showToast('⚠️ Xóa trên máy này chưa được đồng bộ lên cloud. Hãy tải lại data trước khi thử lại.', 'error');
+            const savedToCloud = await silentSaveToCloud(true);
+            if (!savedToCloud) {
+                moviesData = previousData;
+                loadData();
+                showToast('❌ Không thể lưu thao tác xóa lên cloud. Phim chưa bị xóa.', 'error');
                 return;
             }
 
-            showToast('🗑️ Đã xóa phim và đồng bộ cloud', 'success');
+            saveToHistory();
+            loadData();
+            showToast('🗑️ Đã xóa phim và lưu lên cloud', 'success');
         }
 
         function moveMovieUp(movieId) {
