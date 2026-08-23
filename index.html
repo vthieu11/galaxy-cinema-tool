@@ -926,7 +926,7 @@
 
     <!-- Version badge cố định góc phải cuối màn hình -->
     <div style="position:fixed; bottom:12px; right:16px; background:#1f2937; color:#9ca3af; font-family:monospace; font-size:11px; padding:4px 10px; border-radius:6px; z-index:9999; user-select:none; letter-spacing:0.5px; box-shadow:0 2px 8px rgba(0,0,0,0.3);">
-        v1.80
+        v1.81
     </div>
 
     <!-- Thông báo mất mạng -->
@@ -1694,12 +1694,8 @@
             }
 
             const task = firebaseSaveChain.then(async () => {
-                const vinh = moviesData['GALAXY VINH'] || [];
-                const vincom = moviesData['GALAXY CINE+ VINCOM PLAZA VINH'] || [];
-                if (vinh.length === 0 && vincom.length === 0) {
-                    console.log('⏭️ Save cloud bỏ qua: không có phim nào.');
-                    return false;
-                }
+                // Data rỗng là trạng thái hợp lệ: cho phép ghi Firebase khi user đã xóa hết phim.
+                // Không chặn save chỉ vì cả hai rạp đều đang rỗng.
 
                 // Chụp state ngay khi lượt save thực sự bắt đầu.
                 const dataToSave = JSON.parse(JSON.stringify(moviesData));
@@ -1734,7 +1730,7 @@
             return task;
         }
 
-        // Schedule persistence is Firebase-only in v1.80.
+        // Schedule persistence is Firebase-only in v1.81.
         // localStorage is intentionally NOT used for moviesData/schedule data.
         function saveToLocalStorage() {
             // Deprecated: kept as a no-op so old call sites do not break.
@@ -1742,7 +1738,7 @@
 
         function loadFromLocalStorage() {
             // Deprecated: schedule data must never be restored from localStorage.
-            console.warn('⚠️ loadFromLocalStorage() is disabled in v1.80. Firebase is the source of truth.');
+            console.warn('⚠️ loadFromLocalStorage() is disabled in v1.81. Firebase is the source of truth.');
         }
 
         function loadData() {
@@ -2612,7 +2608,7 @@
         }
         
         function saveMovieDataOnDownload() {
-            // Deprecated in v1.80: schedule data is persisted only in Firebase.
+            // Deprecated in v1.81: schedule data is persisted only in Firebase.
             // Poster cache uses its own localStorage keys and remains unaffected.
         }
 
