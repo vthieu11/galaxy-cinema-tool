@@ -926,7 +926,7 @@
 
     <!-- Version badge cố định góc phải cuối màn hình -->
     <div style="position:fixed; bottom:12px; right:16px; background:#1f2937; color:#9ca3af; font-family:monospace; font-size:11px; padding:4px 10px; border-radius:6px; z-index:9999; user-select:none; letter-spacing:0.5px; box-shadow:0 2px 8px rgba(0,0,0,0.3);">
-        v1.80
+        v1.82
     </div>
 
     <!-- Thông báo mất mạng -->
@@ -1634,22 +1634,17 @@
             try {
                 const snapshot = await database.ref('latest-data').once('value');
                 const data = snapshot.val();
-                if (!data) {
-                    // Firebase chưa có dữ liệu: khởi tạo state rỗng, KHÔNG đọc localStorage.
-                    moviesData = {'GALAXY VINH': [], 'GALAXY CINE+ VINCOM PLAZA VINH': []};
-                    firebaseBaseSnapshot = JSON.stringify(moviesData);
-                    firebaseLoadComplete = true;
-                    loadData();
-                    showToast('ℹ️ Cloud chưa có dữ liệu, sẵn sàng tạo lịch mới', 'info');
-                    return true;
-                }
+                const vinh = data && Array.isArray(data['GALAXY VINH']) ? data['GALAXY VINH'] : [];
+                const vincom = data && Array.isArray(data['GALAXY CINE+ VINCOM PLAZA VINH']) ? data['GALAXY CINE+ VINCOM PLAZA VINH'] : [];
 
-                moviesData = data;
-                if (!moviesData['GALAXY VINH']) moviesData['GALAXY VINH'] = [];
-                if (!moviesData['GALAXY CINE+ VINCOM PLAZA VINH']) moviesData['GALAXY CINE+ VINCOM PLAZA VINH'] = [];
+                // latest-data được tổ chức thành từng child theo từng rạp.
+                // Đọc cả hai rạp một lần nhưng mỗi rạp được lưu độc lập.
+                moviesData = {
+                    'GALAXY VINH': vinh,
+                    'GALAXY CINE+ VINCOM PLAZA VINH': vincom
+                };
 
                 // Không dùng localStorage để lưu/khôi phục schedule nữa.
-                // Reset trạng thái UI-only sau khi tải dữ liệu cloud.
                 Object.keys(moviesData).forEach(cinema => {
                     (moviesData[cinema] || []).forEach(movie => { movie.saved = false; });
                 });
@@ -1659,11 +1654,15 @@
                 saveToHistory();
                 syncDateToLatest();
                 loadData();
-                showToast('✅ Đã tải data mới nhất!', 'success');
-                console.log('✅ Loaded latest data from Firebase');
+
+                if (!data) {
+                    showToast('ℹ️ Cloud chưa có dữ liệu, sẵn sàng tạo lịch mới', 'info');
+                } else {
+                    showToast('✅ Đã tải data mới nhất!', 'success');
+                }
+                console.log('✅ Loaded latest data from Firebase (2 cinemas)');
                 return true;
             } catch (error) {
-                // Tuyệt đối không fallback sang localStorage: local data có thể cũ và ghi đè state cloud.
                 firebaseLoadComplete = false;
                 console.error('❌ Firebase load error:', error);
                 loadData();
@@ -1671,47 +1670,70 @@
                 return false;
             }
         }
-        
+
+        // ============================================================
+        // FIREBASE SAVE ARCHITECTURE v1.82
+        // Each cinema is saved independently under latest-data/<cinema>.
+        // This prevents a save in one cinema from overwriting the other.
+        // There is intentionally NO multi-device conflict lock here:
+        // user actions are allowed to save normally.
+        // ============================================================
         async function saveDataToCloud() {
-            if (!database) { showToast('❌ Firebase chưa sẵn sàng!', 'error'); return; }
-            if (!confirm('Lưu data ngày này lên cloud?\n\n⚠️ Sẽ ghi đè data cũ và cả team sẽ thấy data mới này.')) return;
-            showToast('☁️ Đang lưu lên cloud...', 'info');
-            try {
-                await database.ref('latest-data').set(moviesData);
-                firebaseBaseSnapshot = JSON.stringify(moviesData);
-                showToast('✅ Đã lưu data lên cloud thành công!', 'success');
-                console.log('✅ Saved data to Firebase');
-            } catch (error) {
-                showToast('❌ Lỗi: ' + error.message, 'error');
-                console.error('Firebase save error:', error);
+            if (!database || !firebaseLoadComplete) {
+                showToast('❌ Firebase chưa sẵn sàng!', 'error');
+                return false;
             }
+            if (!confirm('Lưu data ngày này lên cloud?\n\n⚠️ Dữ liệu của rạp đang chọn sẽ được cập nhật lên cloud.')) return false;
+
+            const cinema = currentCinema; // Chốt rạp ngay lúc bấm Lưu.
+            if (!cinema) {
+                showToast('❌ Chưa xác định rạp đang chọn!', 'error');
+                return false;
+            }
+
+            return await silentSaveToCloud(false, cinema);
         }
 
-        function silentSaveToCloud(silent = false) {
+        // Lưu CHỈ rạp đã được chốt tại thời điểm thao tác.
+        // Không đọc lại currentCinema sau khi task đã vào queue.
+        function silentSaveToCloud(silent = false, cinemaOverride = null) {
             if (!database || !firebaseLoadComplete) {
                 console.log('⏭️ Save cloud bỏ qua: Firebase chưa load xong.');
                 return Promise.resolve(false);
             }
 
-            const task = firebaseSaveChain.then(async () => {
-                // Firebase là nguồn dữ liệu dùng chung. Mọi thao tác thay đổi lịch
-                // đều ghi state hiện tại lên cloud. Không dùng conflict check ở đây
-                // vì nó làm thao tác xóa/sửa trên máy khác bị chặn.
-                const dataToSave = JSON.parse(JSON.stringify(moviesData));
+            const cinema = cinemaOverride || currentCinema;
+            if (!cinema) {
+                console.warn('⚠️ Save cloud bỏ qua: chưa xác định rạp hiện tại.');
+                return Promise.resolve(false);
+            }
 
-                await database.ref('latest-data').set(dataToSave);
-                firebaseBaseSnapshot = JSON.stringify(dataToSave);
-                console.log('✅ Saved latest-data to Firebase');
-                if (!silent) showToast('Đã lưu lịch chiếu', 'save');
-                return true;
+            // Chụp snapshot NGAY LÚC gọi hàm, trước khi vào queue.
+            // Nhờ vậy mỗi thao tác giữ đúng trạng thái của chính nó.
+            const cinemaData = JSON.parse(JSON.stringify(moviesData[cinema] || []));
+
+            const task = firebaseSaveChain.then(async () => {
+                try {
+                    await database.ref('latest-data').child(cinema).set(cinemaData);
+                    console.log(`✅ Saved ${cinema} to Firebase (${cinemaData.length} movies)`);
+                    if (!silent) showToast('Đã lưu lịch chiếu', 'save');
+                    return true;
+                } catch (error) {
+                    console.error(`❌ Firebase save failed for ${cinema}:`, error.message);
+                    if (!silent) showToast('❌ Lưu cloud thất bại. Vui lòng thử lại.', 'error');
+                    return false;
+                }
+            }).catch(e => {
+                console.error(`❌ Firebase save failed for ${cinema}:`, e.message);
+                if (!silent) showToast('❌ Lưu cloud thất bại. Vui lòng thử lại.', 'error');
+                return false;
             });
 
-            // Giữ chain sống ngay cả khi một save lỗi.
             firebaseSaveChain = task.then(() => undefined, () => undefined);
             return task;
         }
 
-        // Schedule persistence is Firebase-only in v1.80.
+        // Schedule persistence is Firebase-only in v1.82.
         // localStorage is intentionally NOT used for moviesData/schedule data.
         function saveToLocalStorage() {
             // Deprecated: kept as a no-op so old call sites do not break.
@@ -1719,7 +1741,7 @@
 
         function loadFromLocalStorage() {
             // Deprecated: schedule data must never be restored from localStorage.
-            console.warn('⚠️ loadFromLocalStorage() is disabled in v1.80. Firebase is the source of truth.');
+            console.warn('⚠️ loadFromLocalStorage() is disabled in v1.82. Firebase is the source of truth.');
         }
 
         function loadData() {
@@ -1895,28 +1917,28 @@
 
         async function deleteMovie(id) {
             if (!confirm('Bạn có chắc muốn xóa phim này?')) return;
-            if (!firebaseLoadComplete) {
-                showToast('⚠️ Dữ liệu cloud chưa tải xong. Vui lòng chờ vài giây rồi thử lại.', 'error');
-                return;
-            }
 
-            const previousData = JSON.parse(JSON.stringify(moviesData));
-            if (moviesData[currentCinema]) {
-                moviesData[currentCinema] = moviesData[currentCinema].filter(m => m.id !== id);
-            }
+            // Chốt rạp ngay lúc bắt đầu thao tác để không khôi phục nhầm
+            // nếu người dùng đổi rạp trong lúc Firebase đang lưu.
+            const cinema = currentCinema;
+            if (!cinema || !moviesData[cinema]) return;
 
-            const savedToCloud = await silentSaveToCloud(true);
-            if (!savedToCloud) {
-                moviesData = previousData;
-                loadData();
-                showToast('❌ Không thể lưu thao tác xóa lên cloud. Phim chưa bị xóa.', 'error');
+            const oldMovies = JSON.parse(JSON.stringify(moviesData[cinema]));
+            moviesData[cinema] = moviesData[cinema].filter(m => m.id !== id);
+
+            const saved = await silentSaveToCloud(true, cinema);
+            if (!saved) {
+                moviesData[cinema] = oldMovies;
+                if (currentCinema === cinema) loadData();
+                showToast('❌ Xóa phim thất bại vì chưa lưu được lên cloud.', 'error');
                 return;
             }
 
             saveToHistory();
-            loadData();
+            if (currentCinema === cinema) loadData();
             showToast('🗑️ Đã xóa phim và lưu lên cloud', 'success');
         }
+
 
         function moveMovieUp(movieId) {
             const movies = moviesData[currentCinema];
@@ -2604,7 +2626,7 @@
         }
         
         function saveMovieDataOnDownload() {
-            // Deprecated in v1.80: schedule data is persisted only in Firebase.
+            // Deprecated in v1.82: schedule data is persisted only in Firebase.
             // Poster cache uses its own localStorage keys and remains unaffected.
         }
 
@@ -2827,14 +2849,9 @@
                     console.log('⏭️ Idle save bỏ qua: Firebase chưa load xong');
                     return;
                 }
-                // ✅ Không save nếu cả 2 rạp đều rỗng (tránh ghi đè data bằng rỗng)
-                const vinh = moviesData['GALAXY VINH'] || [];
-                const vincom = moviesData['GALAXY CINE+ VINCOM PLAZA VINH'] || [];
-                if (vinh.length === 0 && vincom.length === 0) {
-                    console.log('⏭️ Idle save bỏ qua: không có phim nào');
-                    return;
-                }
-                await silentSaveToCloud(true);
+                // Data rỗng là trạng thái hợp lệ. Chỉ lưu child của rạp hiện tại,
+                // nên idle-save không thể xóa dữ liệu của rạp còn lại.
+                await silentSaveToCloud(true, currentCinema);
             }, 30000);
         }
 
